@@ -1,12 +1,14 @@
 import os
 import requests
 from config import get_config
+from proxy_http import request_with_proxies
 
 def shorten_url(long_url: str) -> str:
-    response = requests.post(
-        "https://api.tinyurl.com/create",
+    cfg = get_config()
+    response = request_with_proxies(
+        "https://api.tinyurl.com/create", cfg.get("proxies-rss"), method="POST",
         headers={
-            "Authorization": f"Bearer {get_config().get('tinyurl_key', '')}",
+            "Authorization": f"Bearer {cfg.get('tinyurl_key', '')}",
             "Accept": "application/json",
         },
         json={
@@ -15,7 +17,6 @@ def shorten_url(long_url: str) -> str:
         },
         timeout=30,
     )
-    response.raise_for_status()
     return response.json()["data"]["tiny_url"]
 
 def get_share_url(fn: str, force = False) -> str:

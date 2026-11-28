@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlsplit
 from trafilatura import extract
 from utils import secure_wait
 from config import get_config
+from proxy_http import request_with_proxies
 
 def html_text_length(html_text):
     if not html_text:
@@ -169,14 +170,12 @@ def fetch_readable_article(url, headers=None, proxies=None):
 
     try:
         secure_wait()
-        response = requests.get(
-            url,
+        response = request_with_proxies(
+            url, proxies,
             headers=headers,
-            proxies=proxies,
             timeout=(5, 20),
             allow_redirects=True,
         )
-        response.raise_for_status()
 
     except requests.RequestException as error:
         print(f"Cannot fetch article {url}: {error}")
@@ -344,7 +343,10 @@ def find_largest_image_in_html(html_text, base_url, check_actual_size=True):
 
             if score == 0 and check_actual_size:
                 try:
-                    response = requests.get(image_url, timeout=10, headers=get_config()["headers"], proxies=get_config().get("proxies-rss"))
+                    cfg = get_config()
+                    response = request_with_proxies(
+                        image_url, cfg.get("proxies-rss"), timeout=10, headers=cfg["headers"],
+                    )
                     if response.status_code == 200:
                         image_data = BytesIO(response.content)
                         with Image.open(image_data) as img_obj:

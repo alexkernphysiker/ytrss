@@ -19,6 +19,7 @@ from lxml import etree, html as lxml_html
 from repeatings_detector import find_duplicate_episode
 from utils import *
 from config import get_config
+from proxy_http import request_with_proxies
 from extract_page import *
 from ytrss_transcribe import get_enclosure_link, has_transcription
 from transcription_queue import AUTO_RSS, AUTO_YOUTUBE, transcription_queues
@@ -208,8 +209,8 @@ def write_description(entry, description_path):
 def _fetch_feed_response(link):
     secure_wait()
     cfg = get_config()
-    return requests.get(
-        link, timeout=60, headers=cfg["headers"], proxies=cfg.get("proxies-rss"),
+    return request_with_proxies(
+        link, cfg.get("proxies-rss"), timeout=60, headers=cfg["headers"],
     )
 
 
@@ -565,7 +566,10 @@ def parce_atom_item(link, response=None):
 def parce_yt_item(link):
         secure_wait()
         try:
-            response = requests.get(link, timeout=60, headers=get_config()["headers"], proxies=get_config().get("proxies-youtube"))
+            cfg = get_config()
+            response = request_with_proxies(
+                link, cfg.get("proxies-youtube"), timeout=60, headers=cfg["headers"],
+            )
             if response.status_code == 200:
                 count_all=0
                 count_used=0

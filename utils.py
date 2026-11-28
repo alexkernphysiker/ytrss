@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 from pathlib import Path
 from random import seed, random
 from config import edit_config, get_config
+from proxy_http import request_with_proxies
 import html
 import json
 import pendulum
@@ -273,12 +274,16 @@ def update_names_dicts():
         cfg["playlist_names_dict"].update(playlist_names_dict)
 
 def get_channel_name(channel_id):
-    channel_names_dict = get_config()["channel_names_dict"]
+    cfg = get_config()
+    channel_names_dict = cfg["channel_names_dict"]
     if channel_id in channel_names_dict:
         return channel_names_dict[channel_id]
     sleep(1)  # To avoid hitting YouTube's rate limits
     try:
-        response = requests.get("https://www.youtube.com/feeds/videos.xml?channel_id=" + channel_id, headers=get_config()["headers"], timeout=20)
+        response = request_with_proxies(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel_id,
+            cfg.get("proxies-youtube"), headers=cfg["headers"], timeout=20,
+        )
         if response.status_code == 200:
             channel_content = ElementTree.fromstring(response.text)
             channel_name = channel_content.find("{http://www.w3.org/2005/Atom}author/{http://www.w3.org/2005/Atom}name").text
@@ -291,12 +296,16 @@ def get_channel_name(channel_id):
         return ""
 
 def get_playlist_name(playlist_id):
-    playlist_names_dict = get_config()["playlist_names_dict"]
+    cfg = get_config()
+    playlist_names_dict = cfg["playlist_names_dict"]
     if playlist_id in playlist_names_dict:
         return playlist_names_dict[playlist_id]
     sleep(1)  # To avoid hitting YouTube's rate limits
     try:
-        response = requests.get("https://www.youtube.com/feeds/videos.xml?playlist_id=" + playlist_id, headers=get_config()["headers"], timeout=20)
+        response = request_with_proxies(
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=" + playlist_id,
+            cfg.get("proxies-youtube"), headers=cfg["headers"], timeout=20,
+        )
         if response.status_code == 200:
             playlist_content = ElementTree.fromstring(response.text)
             playlist_name = playlist_content.find("{http://www.w3.org/2005/Atom}title").text
@@ -309,11 +318,14 @@ def get_playlist_name(playlist_id):
         return ""
 
 def get_rss_name(link):
-    rss_names_dict = get_config()["rss_names_dict"]
+    cfg = get_config()
+    rss_names_dict = cfg["rss_names_dict"]
     if link in rss_names_dict:
         return rss_names_dict[link]
     try:
-        response = requests.get(link, timeout=20, headers=get_config()["headers"])
+        response = request_with_proxies(
+            link, cfg.get("proxies-rss"), timeout=20, headers=cfg["headers"],
+        )
         if response.status_code == 200:
             rss = parse_xml_response(response)
             if rss.tag == "{http://www.w3.org/2005/Atom}feed":

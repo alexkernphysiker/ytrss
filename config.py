@@ -6,6 +6,15 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 
+def normalize_proxy_list(value):
+    """Keep ordered proxy lists and accept legacy single-proxy dictionaries."""
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list) and value:
+        return value
+    return [{}]
+
+
 def default_config():
     return {
         "host" : "127.0.0.1",
@@ -49,8 +58,8 @@ def default_config():
         "yt-dlp-options": "",
         "yt-dlp-options-rss-podcasts": "",
         "yt-dlp-formats": ["-S res:480", "-S res:360", "-S res:240", "-x"],
-        "proxies-youtube": {},
-        "proxies-rss": {},
+        "proxies-youtube": [{}],
+        "proxies-rss": [{}],
         "delay-between-fetches": 10,
         "re-transcription": False,
         "transcription-prompts": {
@@ -121,6 +130,9 @@ class ConfigStore:
 
     @staticmethod
     def _normalize(settings):
+        for key in ("proxies-youtube", "proxies-rss"):
+            settings[key] = normalize_proxy_list(settings.get(key))
+
         try:
             delay = int(settings.get("delay-between-fetches", 10))
         except (TypeError, ValueError, OverflowError):

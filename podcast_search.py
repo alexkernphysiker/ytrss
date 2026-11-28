@@ -2,6 +2,7 @@
 import requests
 from typing import List, Tuple
 from config import get_config
+from proxy_http import request_with_proxies
 
 def search_podcast_itunes_api(query: str) -> List[Tuple[str, str, str]]:
     url = "https://itunes.apple.com/search"
@@ -11,8 +12,7 @@ def search_podcast_itunes_api(query: str) -> List[Tuple[str, str, str]]:
     }
     
     try:
-        response = requests.get(url, params=params, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(url, get_config().get("proxies-rss"), params=params, timeout=10)
         data = response.json()
         results = []
         for item in data.get("results", []):
@@ -36,8 +36,7 @@ def search_podcast_index_api(query: str) -> List[Tuple[str, str, str, str]]:
     headers = {"User-Agent": get_config()["headers"]["User-Agent"]}
 
     try:
-        response = requests.get(url, params=params, headers=headers, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(url, get_config().get("proxies-rss"), params=params, headers=headers, timeout=10)
         data = response.json()
         results = []
         for item in data.get("results", []):
@@ -65,8 +64,7 @@ def search_rss_feeds(query: str) -> List[Tuple[str, str, str, str]]:
     }
 
     try:
-        response = requests.get(url, params=params, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(url, get_config().get("proxies-rss"), params=params, timeout=10)
 
         results = []
 
@@ -110,8 +108,7 @@ def search_youtube_channel_api(query: str, api_key: str = "YOUR_YOUTUBE_API_KEY"
     }
     
     try:
-        response = requests.get(url, params=params, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(url, get_config().get("proxies-youtube"), params=params, timeout=10)
         data = response.json()
         
         results = []
@@ -143,8 +140,7 @@ def search_youtube_playlist_api(query: str, api_key: str = "YOUR_YOUTUBE_API_KEY
     }
     
     try:
-        response = requests.get(url, params=params, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(url, get_config().get("proxies-youtube"), params=params, timeout=10)
         data = response.json()
         
         results = []

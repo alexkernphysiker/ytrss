@@ -4,6 +4,7 @@ import feedparser
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from config import get_config
+from proxy_http import request_with_proxies
 
 
 def discover_rss_feeds(site_url: str) -> list[tuple[str, str, str, str]]:
@@ -11,11 +12,13 @@ def discover_rss_feeds(site_url: str) -> list[tuple[str, str, str, str]]:
         site_url = "https://" + site_url
 
     session = requests.Session()
-    session.headers.update(get_config()["headers"])
+    cfg = get_config()
+    session.headers.update(cfg["headers"])
 
     try:
-        response = session.get(site_url, timeout=10)
-        response.raise_for_status()
+        response = request_with_proxies(
+            site_url, cfg.get("proxies-rss"), session=session, timeout=10,
+        )
     except requests.RequestException:
         return []
 
@@ -71,8 +74,9 @@ def discover_rss_feeds(site_url: str) -> list[tuple[str, str, str, str]]:
 
     for candidate in dict.fromkeys(candidates):
         try:
-            response = session.get(candidate, timeout=10)
-            response.raise_for_status()
+            response = request_with_proxies(
+                candidate, cfg.get("proxies-rss"), session=session, timeout=10,
+            )
 
             feed_url = response.url
 

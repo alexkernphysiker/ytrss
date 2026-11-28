@@ -3,7 +3,7 @@
 yt-dlp
 Flask
 lxml
-requests
+requests[socks]
 python-dateutil
 arrow
 openai

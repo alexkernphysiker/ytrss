@@ -128,6 +128,7 @@ Main settings:
 | auto_transcript_engine_rss | gemini_s | Default engine for RSS items. |
 | wait_for_download_hours | 3 | How long to wait for new YouTube media or subtitles. |
 | duplicate_max_age_difference_days | 1 | Maximum absolute publication-time difference for duplicate candidates, in 24-hour days. |
+| proxies-youtube, proxies-rss | [{}] | Ordered proxy routes for YouTube HTTP calls and other HTTP calls, respectively. |
 | yt-dlp-enabled | true | Enable YouTube interaction through yt-dlp. |
 | yt-dlp-formats | format fallbacks | Ordered download format arguments. |
 | topics | {} | Automatic group phrases mapped to centroid vectors. |
@@ -137,6 +138,26 @@ Main settings:
 See default_config() in config.py for the complete schema, including proxy
 settings, provider models, prompts, duplicate-detection thresholds and
 source-specific options.
+
+Both proxy settings are lists of Requests proxy dictionaries. Each request starts
+with the first entry; request failures and non-2xx HTTP statuses try the next
+entry. An empty dictionary `{}` means direct access. A successful HTTP response
+ends the attempts, even if its content later fails to parse. Content parsing
+stays with the caller. Old single-dictionary settings are accepted as a one-entry
+list.
+
+For example, to try direct RSS access first and a local Dante SOCKS proxy second:
+
+```json
+"proxies-rss": [
+  {},
+  {"http": "socks5h://127.0.0.1:1081", "https": "socks5h://127.0.0.1:1081"}
+]
+```
+
+The list also covers feed discovery, articles, images, search APIs and TinyURL.
+YouTube feed/name/search requests use `proxies-youtube`. yt-dlp continues to use
+its existing command-line options independently of these HTTP proxy lists.
 
 Under Auto-transcription, **Maximum age difference for duplicates (days)** applies
 to duplicate searches both during feed ingestion and after transcription. A pair
