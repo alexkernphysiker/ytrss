@@ -280,7 +280,7 @@ def parce_rss_item(link, response=None):
                             published_element.text = insertion_date.strftime("%Y-%m-%dT%H:%M:%SZ")
                             print(f"Published: {published_element.text}")
                             if media_thumbnail is not None:
-                                thumbnail_element = ElementTree.SubElement(entry_element, "image", href=media_thumbnail.get("href"))
+                                thumbnail_element = ElementTree.SubElement(entry_element, "image", href=media_thumbnail.get("href") or media_thumbnail.get("url") or "")
                             chars = re.escape(string.punctuation)
                             source_enclosures = [
                                 dict(enclosure.attrib) for enclosure in entry.findall("enclosure", NS)
