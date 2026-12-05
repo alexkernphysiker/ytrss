@@ -542,7 +542,7 @@ def generate_atom_feed(url_link, is_public, category_id=None):
         output_title.text = title_element.text
         output_item.append(output_title)
         output_link = etree.Element("link")
-        output_link.text = f"{url_link}/read/{fn}/full"
+        output_link.text = f"{url_link}/read/{fn}"
         output_item.append(output_link)
         output_description = etree.Element("description")
         output_description.text = etree.CDATA(
