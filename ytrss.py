@@ -565,7 +565,7 @@ def auto_transcription():
         ("auto_transcript_hours", "auto-transcript items not older than (Hr):", 3, 96),
         ("wait_for_download_hours", "wait for subtitles (Hr):", 0, 6),
         ("duplicate_detection_threshold_transcription", "Duplicate Detection Threshold for Transcription:", 0, 100),
-        ("duplicate_max_age_difference_days", "Maximum age difference for duplicates (days):", 0, None),
+        ("duplicate_max_age_difference_days", "Maximum age difference for duplicates (days):", 1, None),
         ("summarize_min_length", "Minimum text length for summarization:", 0, 100000),
     ))
     settings = (

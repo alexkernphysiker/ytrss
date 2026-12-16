@@ -515,7 +515,7 @@ def _supplement_raw_text(filename, text, description=None):
                 _trace("raw.enrichment.page.skipped", reason="no_http_page_link")
         candidates = ([("RSS description", rss_text)] if rss_full else
                       [("Page text", page_text)] if page_full else
-                      [("RSS description", rss_text), ("Page text", page_text)])
+                      [])
         output = text
         added = []
         for label, candidate in candidates:

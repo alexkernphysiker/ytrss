@@ -143,7 +143,7 @@ class ConfigStore:
             duplicate_days = int(settings.get("duplicate_max_age_difference_days", 1))
         except (TypeError, ValueError, OverflowError):
             duplicate_days = 1
-        settings["duplicate_max_age_difference_days"] = max(0, duplicate_days)
+        settings["duplicate_max_age_difference_days"] = max(1, duplicate_days)
 
         thinking = settings.get("thinking")
         if not isinstance(thinking, dict):
