@@ -20,6 +20,7 @@ from repeatings_detector import find_duplicate_episode
 from utils import *
 from config import get_config
 from proxy_http import request_with_proxies
+from podcast_search import get_youtube_source_description_api
 from extract_page import *
 from ytrss_transcribe import get_enclosure_link, has_transcription
 from transcription_queue import AUTO_RSS, AUTO_YOUTUBE, transcription_queues
@@ -582,6 +583,8 @@ def parce_yt_item(link):
                     source_id= link.split("playlist_id=")[-1]
                 else:
                     source_id= link.split("channel_id=")[-1]
+                source_description = None
+                source_description_loaded = False
                 print(f"{link}: {source_name}")
                 for entry in channel_content.findall("{http://www.w3.org/2005/Atom}entry"):
                     try:
@@ -625,6 +628,7 @@ def parce_yt_item(link):
                             fn = re.sub('['+chars+']', '',link_element.get("href"))
                             file_path = "yt-video/" + fn
                             description_path = "yt-video/" + fn + ".desc"
+                            previous_description = None
                             if not os.path.exists(description_path):
                                 print(f"New episode detected: {fn}")
                                 new_episode = {
@@ -645,6 +649,24 @@ def parce_yt_item(link):
                                     if duplicate_element.text == "true":
                                         print(f"Episode {fn} is marked as duplicate, skipping download.")
                                         continue
+
+                                source_tag = "playlistid" if "playlist_id" in link else "channelid"
+                                previous_source_id = next((
+                                    element.text for element in entry_found.getroot()
+                                    if isinstance(element.tag, str)
+                                    and element.tag.rsplit("}", 1)[-1] in (source_tag, "yt:" + source_tag)
+                                ), None)
+                                if previous_source_id == source_id:
+                                    previous_description = entry_found.findtext("channel_description")
+
+                            if not source_description_loaded:
+                                source_description = get_youtube_source_description_api(
+                                    source_id, playlist="playlist_id" in link)
+                                source_description_loaded = True
+                            description_to_save = (
+                                source_description if source_description is not None else previous_description)
+                            if description_to_save is not None:
+                                ElementTree.SubElement(entry_element, "channel_description").text = description_to_save
 
                             ext = "raw"
                             if os.path.exists(file_path):

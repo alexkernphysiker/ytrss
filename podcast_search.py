@@ -1,6 +1,7 @@
 # podcast_search.py
 import requests
 from typing import List, Tuple
+from time import monotonic
 from config import get_config
 from proxy_http import request_with_proxies
 
@@ -156,3 +157,51 @@ def search_youtube_playlist_api(query: str, api_key: str = "YOUR_YOUTUBE_API_KEY
     except Exception as e:
         print(f"YouTube API error: {e}")
         return []
+
+_YOUTUBE_DESCRIPTION_CACHE = {}
+_YOUTUBE_DESCRIPTION_TTL = 6 * 60 * 60
+_YOUTUBE_DESCRIPTION_RETRY_TTL = 10 * 60
+
+
+def get_youtube_source_description_api(source_id: str, *, playlist=False):
+    """Read a full channel/playlist description using the configured search key.
+
+    Cache successful metadata for six hours and unavailable metadata for ten
+    minutes. None means unavailable; an empty string is an explicitly empty
+    description and must not resurrect an older description.
+    """
+    cfg = get_config()
+    api_key = cfg.get("google_search_api_key")
+    if not api_key or not isinstance(source_id, str) or not source_id:
+        return None
+    resource = "playlists" if playlist else "channels"
+    cache_key = (resource, source_id)
+    cached = _YOUTUBE_DESCRIPTION_CACHE.get(cache_key)
+    if cached is not None and cached[0] > monotonic():
+        return cached[1]
+    params = {
+        "part": "snippet",
+        "id": source_id,
+        "fields": "items(id,snippet(description))",
+        "key": api_key,
+    }
+    try:
+        response = request_with_proxies(
+            "https://www.googleapis.com/youtube/v3/" + resource,
+            cfg.get("proxies-youtube"), params=params, timeout=10,
+        )
+        data = response.json()
+        for item in data.get("items", []):
+            if item.get("id") != source_id:
+                continue
+            description = item.get("snippet", {}).get("description")
+            if isinstance(description, str):
+                _YOUTUBE_DESCRIPTION_CACHE[cache_key] = (
+                    monotonic() + _YOUTUBE_DESCRIPTION_TTL, description)
+                return description
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as error:
+        # Request exception messages can contain the API key in the URL.
+        print(f"YouTube source description unavailable ({type(error).__name__}).")
+    _YOUTUBE_DESCRIPTION_CACHE[cache_key] = (
+        monotonic() + _YOUTUBE_DESCRIPTION_RETRY_TTL, None)
+    return None

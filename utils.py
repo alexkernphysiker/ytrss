@@ -241,7 +241,7 @@ def remove_invalid_xml_characters(value):
 
 
 def get_channel_description(description_path):
-    """Return the RSS channel description from a .desc file, or None if absent."""
+    """Return the source description from a .desc file, or None if absent."""
     if not os.path.exists(description_path):
         return None
     parser = etree.XMLParser(encoding="utf-8", recover=True,
