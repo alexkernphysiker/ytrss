@@ -13,11 +13,11 @@ import hashlib
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import arrow
 from random import shuffle
 from lxml import etree, html as lxml_html
 from repeatings_detector import find_duplicate_episode
 from utils import *
+from description_io import description_lock, replace_description
 from config import get_config
 from proxy_http import request_with_proxies
 from podcast_search import get_youtube_source_description_api
@@ -26,13 +26,20 @@ from ytrss_transcribe import get_enclosure_link, has_transcription
 from transcription_queue import AUTO_RSS, AUTO_YOUTUBE, transcription_queues
 
 def cleanup():
-    now = arrow.now()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=get_config()["max_days"])).timestamp()
     for file in Path("yt-video").glob("*"):
-        if file.is_file():
-            file_time = arrow.get(file.stat().st_mtime)
-            if now - file_time > timedelta(days=get_config()["max_days"]):
-                print(f"Removing old video file: {file}")
-                file.unlink()
+        try:
+            if file.stat().st_mtime >= cutoff:
+                continue
+            # A writer may have replaced an expired file during the directory scan.
+            with description_lock:
+                if file.is_file() and file.stat().st_mtime < cutoff:
+                    file.unlink()
+                    print(f"Removing old video file: {file}")
+        except FileNotFoundError:
+            # A temporary file may have been renamed since the scan.
+            continue
+
 
 def get_live_status(link):
     if not get_config().get("yt-dlp-enabled"):
@@ -185,12 +192,12 @@ def get_previous_image_url(fn):
             return media_thumbnail.get("url")
     return None
 
-def write_description(entry, description_path):
+def write_description(entry, description_path, *, modified=None):
     with description_lock:
-        _write_description(entry, description_path)
+        return _write_description(entry, description_path, modified)
 
 
-def _write_description(entry, description_path):
+def _write_description(entry, description_path, modified):
     try:
         with open(description_path, "rb") as stream:
             source = stream.read()
@@ -202,6 +209,9 @@ def _write_description(entry, description_path):
         previous = etree.fromstring(source, parser)
         if previous is None:
             raise ValueError("Existing metadata has no XML root.")
+        # A transcriber may have marked this item during feed or media fetching.
+        if previous.findtext("duplicate") == "true":
+            return False
         # A revised headline must never inherit its predecessor's translation.
         if previous.findtext("title") == entry.findtext("title") and entry.find("title_translation") is None:
             translation = previous.find("title_translation")
@@ -212,9 +222,9 @@ def _write_description(entry, description_path):
                 entry.append(ElementTree.fromstring(
                     etree.tostring(element, encoding="utf-8", with_tail=False),
                 ))
-    item_string = ElementTree.tostring(entry, encoding="utf-8", method="xml").decode("utf-8") + "\n"
-    with open(description_path, "w", encoding="utf-8") as stream:
-        stream.write(item_string)
+    payload = ElementTree.tostring(entry, encoding="utf-8", method="xml") + b"\n"
+    replace_description(description_path, payload, modified=modified)
+    return True
 
 
 def _fetch_feed_response(link):
@@ -394,9 +404,9 @@ def parce_rss_item(link, response=None):
                             auto_transcription_element = ElementTree.SubElement(entry_element, "auto_transcription")
                             auto_transcription_element.text = "true" if link not in get_config()["sources_with_disabled_auto_transcription"] else "false"
                             description_path = "yt-video/" + fn + ".desc"
-                            write_description(entry_element, description_path)
                             modTime = insertion_date.timestamp()
-                            os.utime(description_path, (modTime, modTime))
+                            if not write_description(entry_element, description_path, modified=modTime):
+                                continue
                             if os.path.exists(srt_path):
                                 os.utime(srt_path, (modTime, modTime))
                             transcription_path = "yt-video/" + fn + ".txt"
@@ -556,9 +566,9 @@ def parce_atom_item(link, response=None):
                     ElementTree.SubElement(entry_element, "duration").text = f"{duration:.15g}"
                 auto_transcription = link not in get_config()["sources_with_disabled_auto_transcription"]
                 ElementTree.SubElement(entry_element, "auto_transcription").text = "true" if auto_transcription else "false"
-                write_description(entry_element, description_path)
                 mod_time = insertion_date.timestamp()
-                os.utime(description_path, (mod_time, mod_time))
+                if not write_description(entry_element, description_path, modified=mod_time):
+                    continue
                 transcription_path = "yt-video/" + fn + ".txt"
                 for path in (srt_path, transcription_path):
                     if os.path.exists(path):
@@ -732,9 +742,9 @@ def parce_yt_item(link):
                                     media_content_element = ElementTree.SubElement(entry_element, "media:content", url=media_content.get("url"), type=media_content.get("type"))
                             auto_transcription_element = ElementTree.SubElement(entry_element, "auto_transcription")
                             auto_transcription_element.text = "true" if source_id not in get_config()["sources_with_disabled_auto_transcription"] else "false"
-                            write_description(entry_element, description_path)
                             modTime = insertion_date.timestamp()
-                            os.utime(description_path, (modTime, modTime))
+                            if not write_description(entry_element, description_path, modified=modTime):
+                                continue
                             if get_config()["auto_transcript_hours"] > 0:
                                 if time_since_insertion < timedelta(hours=get_config()["auto_transcript_hours"]):
                                     print(f"Processing auto-transcription for video {fn}")

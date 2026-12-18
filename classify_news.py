@@ -11,9 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
-import stat
 import sys
-import tempfile
 import time
 from threading import RLock
 from types import MappingProxyType
@@ -21,6 +19,7 @@ from types import MappingProxyType
 from lxml import etree
 
 from config import get_config
+from description_io import description_lock, replace_description
 from news_categories import UNCLASSIFIED, category_owners
 
 
@@ -288,41 +287,24 @@ model = load_model()
 def write_news_vector(item, vector, model):
     if not valid_vector(vector, model.dimension):
         raise ValueError("Cannot save an invalid normalized embedding.")
-    current = read_news(item.fn, item.path.parent)
-    if current.source != item.source or current.text != item.text:
-        raise RuntimeError(f"News changed while its embedding was being computed: {item.fn}")
-    entry = parse_entry(item.source)
-    for element in list(entry):
-        if local_name(element) == "embedding":
-            entry.remove(element)
-    namespace = etree.QName(entry).namespace
-    tag = f"{{{namespace}}}embedding" if namespace else "embedding"
-    element = etree.SubElement(entry, tag)
-    element.set("model", MODEL_NAME)
-    element.set("dimensions", str(model.dimension))
-    element.set("text_sha256", item.text_sha256)
-    element.set("signature", json.dumps(model.signature, separators=(",", ":"), sort_keys=True))
-    element.text = " ".join(repr(float(value)) for value in vector)
-    payload = etree.tostring(entry, encoding="utf-8") + b"\n"
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=item.path.parent, prefix="." + item.path.name + ".",
-            suffix=".tmp", delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(payload)
-            os.fchown(stream.fileno(), item.metadata.st_uid, item.metadata.st_gid)
-            os.fchmod(stream.fileno(), stat.S_IMODE(item.metadata.st_mode))
-            stream.flush()
-            os.fsync(stream.fileno())
-            os.utime(stream.fileno(), ns=(item.metadata.st_atime_ns, item.metadata.st_mtime_ns))
-        if item.path.read_bytes() != item.source:
-            raise RuntimeError(f"Metadata changed before its embedding could be saved: {item.fn}")
-        os.replace(temporary, item.path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    with description_lock:
+        current = read_news(item.fn, item.path.parent)
+        if current.source != item.source or current.text != item.text:
+            raise RuntimeError(f"News changed while its embedding was being computed: {item.fn}")
+        entry = parse_entry(current.source)
+        for element in list(entry):
+            if local_name(element) == "embedding":
+                entry.remove(element)
+        namespace = etree.QName(entry).namespace
+        tag = f"{{{namespace}}}embedding" if namespace else "embedding"
+        element = etree.SubElement(entry, tag)
+        element.set("model", MODEL_NAME)
+        element.set("dimensions", str(model.dimension))
+        element.set("text_sha256", item.text_sha256)
+        element.set("signature", json.dumps(model.signature, separators=(",", ":"), sort_keys=True))
+        element.text = " ".join(repr(float(value)) for value in vector)
+        payload = etree.tostring(entry, encoding="utf-8") + b"\n"
+        replace_description(item.path, payload)
 
 
 def save_vectors(news, model, batch_size=8):

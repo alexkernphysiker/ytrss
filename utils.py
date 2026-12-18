@@ -7,7 +7,6 @@ import requests
 import subprocess
 from xml.etree import ElementTree
 from pathlib import Path
-from threading import RLock
 from random import seed, random
 from config import edit_config, get_config
 from proxy_http import request_with_proxies
@@ -239,10 +238,6 @@ def remove_invalid_xml_characters(value):
         "",
         value,
     )
-
-
-# The feed updater and transcriber share one process and can update the same .desc.
-description_lock = RLock()
 
 
 def _display_title(entry):

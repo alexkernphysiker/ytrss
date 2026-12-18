@@ -11,7 +11,8 @@ from lxml import etree, html as lxml_html
 from extract_page import fetch_readable_article, looks_like_full_article
 from repeatings_detector import find_duplicate_episode, mark_episode_as_duplicate
 from datetime import datetime, timedelta, timezone
-from utils import (description_lock, filter_subs, get_channel_description,
+from description_io import description_lock, replace_description
+from utils import (filter_subs, get_channel_description,
                    remove_invalid_xml_characters, secure_wait)
 from config import get_config
 from lang_detect import detect_language, detect_language_from_text
@@ -282,8 +283,6 @@ def _atomic_text(path, text, reference=None):
             os.fsync(stream.fileno())
         if reference is not None and Path(reference).exists():
             metadata = Path(reference).stat()
-            if path == Path(reference):
-                os.chmod(temporary, metadata.st_mode & 0o777)
             os.utime(temporary, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
         os.replace(temporary, path)
         temporary = None
@@ -1039,7 +1038,7 @@ def _translate_title(filename, title, target, request):
                 for previous in entry.findall("title_translation"):
                     entry.remove(previous)
                 etree.SubElement(entry, "title_translation", lang=target).text = translated
-                _atomic_text(path, etree.tostring(entry, encoding="unicode"), path)
+                replace_description(path, etree.tostring(entry, encoding="utf-8"))
             _trace("title_translation.completed", output_chars=len(translated))
             return translated
         except Exception as error:

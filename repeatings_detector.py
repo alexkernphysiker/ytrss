@@ -8,8 +8,10 @@ import json
 from datetime import datetime, timezone
 from config import get_config
 from threading import RLock
+from description_io import description_lock, replace_description
 
-_duplicate_lock = RLock()
+# Serialise long searches separately, so they never block metadata writes.
+_scan_lock = RLock()
 
 def get_known_episodes(directory="yt-video"):
     episodes = []
@@ -104,7 +106,7 @@ def _publication_time(episode):
 
 
 def find_duplicate_episode(new_episode, threshold):
-    with _duplicate_lock:
+    with _scan_lock:
         published = _publication_time(new_episode)
         if published is None:
             return None
@@ -134,7 +136,7 @@ def find_duplicate_episode(new_episode, threshold):
         return None
 
 def mark_episode_as_duplicate(episode_id, other_episode_id):
-    with _duplicate_lock:
+    with description_lock:
         if episode_id == other_episode_id:
             return False
         target_path = Path(f"yt-video/{other_episode_id}.desc")
@@ -159,4 +161,5 @@ def mark_episode_as_duplicate(episode_id, other_episode_id):
                 other_episode_element = etree.SubElement(entry.getroot(), "duplicate_of")
             other_episode_element.text = other_episode_id
         
-            entry.write(description_path, encoding="utf-8", xml_declaration=True)
+            payload = etree.tostring(entry, encoding="utf-8", xml_declaration=True)
+            replace_description(description_path, payload)
