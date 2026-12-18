@@ -1,11 +1,10 @@
 from dataclasses import dataclass
 import os
+import re
 from pathlib import Path
-from lxml import etree
+from lxml import etree, html as lxml_html
 
 from lingua import LanguageDetectorBuilder
-
-from config import get_config
 
 
 @dataclass(frozen=True)
@@ -53,44 +52,54 @@ def detect_languages(
     return result
 
 
+def prepare_text_for_detection(value: str | None) -> str:
+    """Keep visible prose for language detection only. Never change the source."""
+    if not value:
+        return ""
+    try:
+        document = lxml_html.fragment_fromstring(value, create_parent="div")
+        for node in document.xpath(".//script | .//style | .//noscript"):
+            node.drop_tree()
+        value = " ".join(document.itertext())
+    except (ValueError, etree.ParserError):
+        pass
+    value = re.sub(r"(?i)\b(?:https?://|www\.|(?:[\w-]+\.)+[a-z]{2,}/)\S*", " ", value)
+    value = re.sub(r"(?<![\w.])(?:[\w.+%-]+)?@[\w.-]+", " ", value)
+    value = re.sub(r"(?<!\w)(?:\d{12,}|(?:\d{4}[ \t\u00a0-]){3}\d{4})(?!\w)", " ", value)
+    return " ".join(value.split())
+
+
+def _metadata_text(description_path):
+    parser = etree.XMLParser(encoding="utf-8", recover=True)
+    entry = etree.parse(description_path, parser)
+    title = prepare_text_for_detection(entry.findtext("title"))
+    description = (prepare_text_for_detection(entry.findtext("summary"))
+                   or prepare_text_for_detection(entry.findtext("description")))
+    return "\n".join((title, description)).strip()
+
+
 def perform_test_language_detection():
     for description_path in Path("yt-video").glob("*.desc"):
-        parser1 = etree.XMLParser(encoding="utf-8", recover=True)
-        entry = etree.parse(description_path, parser1)
-        text = "\n".join((
-            entry.findtext("title") or "",
-            entry.findtext("summary") or entry.findtext("description") or "",
-        ))
+        text = _metadata_text(description_path)
         detected_languages = detect_languages(text)
         print(f"Detected languages for '{text}':")
         for lang_prob in detected_languages:
             print(f"Language: {lang_prob.language}, Probability: {lang_prob.probability:.4f}")
         print()
 
+
 def detect_language(description_path) -> str:
-    ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
-    MEDIA_NS = "http://search.yahoo.com/mrss/"
-    etree.register_namespace("itunes", ITUNES_NS)
-    etree.register_namespace("media", MEDIA_NS)
-    if os.path.exists(description_path):
-        parser1 = etree.XMLParser(encoding="utf-8", recover=True)
-        entry = etree.parse(description_path, parser1)
-        text = "\n".join((
-            entry.findtext("title") or "",
-            entry.findtext("summary") or entry.findtext("description") or "",
-        ))
-        detected_languages = detect_languages(text)
-        if detected_languages:
-            if len(detected_languages) > 0 and detected_languages[0].probability > 0.6:
-                return detected_languages[0].language
-    return ""
+    if not os.path.exists(description_path):
+        return ""
+    return detect_language_from_text(_metadata_text(description_path))
+
 
 def detect_language_from_text(text: str) -> str:
     detected_languages = detect_languages(text)
-    if detected_languages:
-        if len(detected_languages) > 0 and detected_languages[0].probability > 0.6:
-            return detected_languages[0].language
+    if detected_languages and detected_languages[0].probability > 0.6:
+        return detected_languages[0].language
     return ""
+
 
 if __name__ == "__main__":
     perform_test_language_detection()

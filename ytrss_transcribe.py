@@ -13,7 +13,7 @@ from repeatings_detector import find_duplicate_episode, mark_episode_as_duplicat
 from datetime import datetime, timedelta, timezone
 from utils import secure_wait, filter_subs, get_channel_description
 from config import get_config
-from lang_detect import *
+from lang_detect import detect_language, detect_language_from_text
 from transcription_queue import AUTO_RSS, AUTO_YOUTUBE, transcription_queues
 import json
 import re
@@ -21,7 +21,7 @@ import math
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import RLock
 from time import monotonic
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 from utils import clean_subtitles
 from classify_news import save_news_vector
 
@@ -402,6 +402,133 @@ def _cleanup_temporary_audio(filename):
     _TEMPORARY_AUDIO.pop(path, None)
 
 
+@dataclass(frozen=True)
+class _SubtitleTrack:
+    kind: str
+    code: str
+    formats: list
+
+    @property
+    def language(self):
+        return self.code.removesuffix("-orig").lower()
+
+
+def _direct_subtitle(fmt):
+    """A track can contain both direct and translated URLs. Filter each URL."""
+    if not isinstance(fmt, dict) or fmt.get("ext") not in ("vtt", "srt", "ttml"):
+        return False
+    url = fmt.get("url")
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                and not any(key.lower() == "tlang"
+                            for key, _ in parse_qsl(parsed.query, keep_blank_values=True)))
+    except ValueError:
+        return False
+
+
+def _select_youtube_subtitles(info, hint):
+    """Return the original language, a single safe track (if any), and the reason."""
+    tracks = []
+    for kind in ("subtitles", "automatic_captions"):
+        group = info.get(kind)
+        if not isinstance(group, dict):
+            continue
+        for code, formats in group.items():
+            if not isinstance(formats, list) or not re.fullmatch(
+                    r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*", code):
+                continue
+            if kind == "automatic_captions" and not code.endswith("-orig"):
+                continue
+            direct = [fmt for fmt in formats if _direct_subtitle(fmt)]
+            if direct:
+                tracks.append(_SubtitleTrack(kind, code, direct))
+
+    # The YouTube extractor assigns 10 to original audio and 5 to default
+    # audio, which may be dubbed. A plain language tag alone is not proof.
+    formats = info.get("formats") or []
+    if not isinstance(formats, list):
+        return None, None, "invalid_formats"
+    audio = {fmt["language"].lower() for fmt in formats
+             if isinstance(fmt, dict) and fmt.get("acodec") != "none"
+             and fmt.get("language_preference") == 10
+             and isinstance(fmt.get("language"), str) and fmt["language"] not in ("", "und")}
+    originals = audio or {track.language for track in tracks if track.kind == "automatic_captions"}
+    hint = hint.lower()
+    if len(originals) > 1:
+        matches = [lang for lang in originals if lang.split("-")[0] == hint.split("-")[0]]
+        if len(matches) != 1:
+            return None, None, "ambiguous_original"
+        original = matches[0]
+    else:
+        original = next(iter(originals), None)
+    target = original or hint
+    for kind in ("subtitles", "automatic_captions"):
+        candidates = [track for track in tracks if track.kind == kind
+                      and track.language.split("-")[0] == target.split("-")[0]]
+        if candidates:
+            track = min(candidates, key=lambda t: (t.language != target, "-" in t.language, t.code))
+            if kind == "automatic_captions":
+                return original, track, "automatic_original"
+            return original, track, "manual_original" if original else "manual_metadata"
+    return original, None, "no_matching_original"
+
+
+def _fetch_youtube_subtitles(filename, link, hint, options):
+    common = ["yt-dlp", *shlex.split(options or ""), "--no-playlist",
+              "--skip-download", "--ignore-no-formats-error"]
+    _trace("subtitles.metadata.start", metadata_language=hint)
+    secure_wait()
+    result = subprocess.run([*common, "--dump-single-json", "--", link],
+                            capture_output=True, timeout=600)
+    if result.returncode:
+        _trace("subtitles.metadata.failed", level="WARNING", exit_code=result.returncode)
+        return "", False
+    try:
+        info = json.loads(result.stdout)
+    except ValueError:
+        _trace("subtitles.metadata.failed", level="WARNING", reason="invalid_json")
+        return "", False
+    if not isinstance(info, dict) or info.get("_type", "video") != "video":
+        _trace("subtitles.metadata.failed", level="WARNING", reason="not_video")
+        return "", False
+
+    original, track, reason = _select_youtube_subtitles(info, hint)
+    _trace("subtitles.selection", metadata_language=hint, original_language=original,
+           track=track.code if track else None, source=track.kind if track else None, reason=reason)
+    if not track:
+        return "", False
+
+    # Restrict --load-info-json to the vetted URLs. Without webpage_url yt-dlp
+    # cannot retry a failed download by re-extracting unfiltered captions.
+    info.pop("webpage_url", None)
+    info.pop("requested_subtitles", None)
+    info["subtitles"] = {}
+    info["automatic_captions"] = {}
+    info[track.kind][track.code] = track.formats
+    write = "--write-subs" if track.kind == "subtitles" else "--write-auto-subs"
+    with TemporaryDirectory(prefix=".subtitles-", dir="yt-video") as directory:
+        command = [*common, "--load-info-json", "-", write, "--sub-langs", track.code,
+                   "--sub-format", "vtt/srt/ttml", "-o", str(Path(directory, "captions.%(ext)s"))]
+        _trace("subtitles.download.start", language=track.language, track=track.code)
+        result = subprocess.run(command, input=json.dumps(info).encode(), capture_output=True, timeout=600)
+        if result.returncode:
+            _trace("subtitles.download.failed", level="WARNING", exit_code=result.returncode)
+            write_log(filename, f"Subtitle download failed (exit {result.returncode}).")
+            return "", False
+        for ext in ("vtt", "srt", "ttml"):
+            path = Path(directory, f"captions.{track.code}.{ext}")
+            if not path.is_file() or path.is_symlink():
+                continue
+            content = _speech(path.read_text(encoding="utf-8"))
+            if _usable(content):
+                _trace("subtitles.download.completed", input_chars=len(content))
+                return save_raw_subtitles(filename, content), True
+    return "", False
+
+
 def download_subtitles(filename):
     description_path = Path("yt-video", filename + ".desc")
     srt_path = Path("yt-video", filename + ".srt")
@@ -416,31 +543,15 @@ def download_subtitles(filename):
                 return content, path != srt_path
             path.unlink()
     link = get_video_link(description_path)
-    if not link or not get_config().get("yt-dlp-enabled"):
+    cfg = get_config()
+    if not link or not cfg.get("yt-dlp-enabled"):
         return "", False
-    lang = detect_language(description_path) or get_config()["default_language"]
-    _trace("subtitles.download.start", language=lang)
-    secure_wait()
-    with TemporaryDirectory(prefix=".subtitles-", dir="yt-video") as directory:
-        command = [
-            "yt-dlp", *shlex.split(get_config().get("yt-dlp-options") or ""),
-            "--skip-download", "--write-auto-subs", "--write-subs", "--sub-lang", lang,
-            "-o", str(Path(directory, "captions.%(ext)s")), "--", link,
-        ]
-        result = subprocess.run(command, capture_output=True, timeout=600)
-        if result.returncode != 0:
-            # Never promote a destination printed before yt-dlp subsequently failed.
-            _trace("subtitles.download.failed", level="WARNING", exit_code=result.returncode)
-            write_log(filename, f"Subtitle download failed (exit {result.returncode}).")
-            return "", False
-        for path in sorted(Path(directory).iterdir()):
-            if path.suffix.lower() not in (".vtt", ".srt", ".ttml") or not path.is_file():
-                continue
-            content = _speech(path.read_text(encoding="utf-8"))
-            if _usable(content):
-                _trace("subtitles.download.completed", input_chars=len(content))
-                return save_raw_subtitles(filename, content), True
-    return "", False
+    hint = detect_language(description_path) or cfg["default_language"]
+    try:
+        return _fetch_youtube_subtitles(filename, link, hint, cfg.get("yt-dlp-options"))
+    except subprocess.TimeoutExpired as error:
+        _trace("subtitles.download.failed", level="WARNING", error_type=type(error).__name__)
+        return "", False
 
 
 def save_raw_subtitles(filename, text):
