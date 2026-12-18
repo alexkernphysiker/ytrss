@@ -7,6 +7,7 @@ import requests
 import subprocess
 from xml.etree import ElementTree
 from pathlib import Path
+from threading import RLock
 from random import seed, random
 from config import edit_config, get_config
 from proxy_http import request_with_proxies
@@ -238,6 +239,14 @@ def remove_invalid_xml_characters(value):
         "",
         value,
     )
+
+
+# The feed updater and transcriber share one process and can update the same .desc.
+description_lock = RLock()
+
+
+def _display_title(entry):
+    return (entry.findtext("title_translation") or "").strip() or entry.findtext("title") or "Untitled"
 
 
 def get_channel_description(description_path):
@@ -486,7 +495,6 @@ def generate_atom_feed(url_link, is_public, category_id=None):
         if duplicate_element is not None and duplicate_element.text == "true":
             continue  # Skip duplicate entries
     
-        title_element = input_entry.find("title")
         description_element = input_entry.find("summary")
         
         enclosure_element = input_entry.find("enclosure")
@@ -539,7 +547,7 @@ def generate_atom_feed(url_link, is_public, category_id=None):
         output_guid.text = link_url
         output_item.append(output_guid)
         output_title = etree.Element("title")
-        output_title.text = title_element.text
+        output_title.text = _display_title(input_entry)
         output_item.append(output_title)
         output_link = etree.Element("link")
         output_link.text = f"{url_link}/read/{fn}"
@@ -611,12 +619,12 @@ def generate_transcriptions_list_page(url_link, category_request=None, search_re
         if duplicate_element is not None and duplicate_element.text == "true":
             continue  # Skip duplicate entries
 
-        title_element = entry.find("title")
+        title = _display_title(entry)
         if search_request is not None:
-            description_element = entry.find("summary")
-            if title_element is not None and search_request.lower() not in title_element.text.lower():
-                if description_element is not None and (description_element.text is None or search_request.lower() not in description_element.text.lower()):
-                    continue
+            query = search_request.casefold()
+            if not any(query in (field or "").casefold()
+                       for field in (title, entry.findtext("title"), entry.findtext("summary"))):
+                continue
         age = datetime.now(timezone.utc) - modified_time
 
         auto_transcription = False
@@ -651,7 +659,7 @@ def generate_transcriptions_list_page(url_link, category_request=None, search_re
   <a class="news-link" href="{escape(news_url, quote=True)}">
     {image_html}
     <div class="news-content">
-      <h2 class="news-title">{escape(title_element.text or "Untitled")}</h2>
+      <h2 class="news-title">{escape(title)}</h2>
       <div class="news-meta">
         <time class="news-time" datetime="{server_time.isoformat(timespec='seconds')}">
           {server_time.strftime("%d.%m.%Y, %H:%M (%Z, UTC%z)")}
@@ -662,7 +670,7 @@ def generate_transcriptions_list_page(url_link, category_request=None, search_re
   </a>
 </li>"""
 
-        pubs[age] = (fn, title_element.text, output, modified_time)
+        pubs[age] = (fn, title, output, modified_time)
 
     output = ""
     for age, (fn, title, content, modified_time) in {k: v for k, v in sorted(pubs.items(), key=lambda item: item[0])}.items():
@@ -704,7 +712,7 @@ def generate_transcriptions_list_page(url_link, category_request=None, search_re
 
 def _render_read_article(url_link, fn, entry, content, full=False, share_html=""):
     site_title = get_config("title")
-    title = entry.find("title").text or "Untitled"
+    title = _display_title(entry)
     base_url = url_link.rstrip('/')
     read_url = f"{base_url}/read/{quote(fn, safe='')}"
     back_url = f"{base_url}/read#{quote(fn, safe='')}"
@@ -792,14 +800,13 @@ def generate_transcription_page(url_link, fn):
         parser1 = etree.XMLParser(encoding="utf-8", recover=True)
         entry = etree.parse(description_path, parser1)
 
-        title_element = entry.find("title")
         modified_time = datetime.fromtimestamp(os.path.getmtime(description_path), timezone.utc)
         age = datetime.now(timezone.utc) - modified_time
         share_html = ""
         if get_config()["tinyurl_key"]:
             short_url = get_share_url(fn)
             if short_url:
-                share_html = clp_copy_button(f"{title_element.text}:\n{short_url}")
+                share_html = clp_copy_button(f"{_display_title(entry)}:\n{short_url}")
             else:
                 share_url = f"{url_link.rstrip('/')}/read_ext/{quote(fn, safe='')}/share"
                 share_html = f'<a href="{escape(share_url, quote=True)}">Get shareable link</a>'
@@ -824,7 +831,6 @@ def generate_full_transcription_page(url_link, fn):
         parser1 = etree.XMLParser(encoding="utf-8", recover=True)
         entry = etree.parse(description_path, parser1)
 
-        title_element = entry.find("title")
         modified_time = datetime.fromtimestamp(os.path.getmtime(description_path), timezone.utc)
         age = datetime.now(timezone.utc) - modified_time
         output = ""

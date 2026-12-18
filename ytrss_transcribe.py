@@ -11,7 +11,8 @@ from lxml import etree, html as lxml_html
 from extract_page import fetch_readable_article, looks_like_full_article
 from repeatings_detector import find_duplicate_episode, mark_episode_as_duplicate
 from datetime import datetime, timedelta, timezone
-from utils import secure_wait, filter_subs, get_channel_description
+from utils import (description_lock, filter_subs, get_channel_description,
+                   remove_invalid_xml_characters, secure_wait)
 from config import get_config
 from lang_detect import detect_language, detect_language_from_text
 from transcription_queue import AUTO_RSS, AUTO_YOUTUBE, transcription_queues
@@ -280,8 +281,10 @@ def _atomic_text(path, text, reference=None):
             stream.flush()
             os.fsync(stream.fileno())
         if reference is not None and Path(reference).exists():
-            modified = Path(reference).stat().st_mtime
-            os.utime(temporary, (modified, modified))
+            metadata = Path(reference).stat()
+            if path == Path(reference):
+                os.chmod(temporary, metadata.st_mode & 0o777)
+            os.utime(temporary, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
         os.replace(temporary, path)
         temporary = None
     finally:
@@ -968,19 +971,80 @@ def _gemini_response_text(response):
     return _require_text(text, "Gemini response")
 
 
-def _translate_if_needed(text, request):
+def _translate_if_needed(text, request, source_language):
+    """Return the full text and the target language when a title also needs translation."""
     text = _require_text(text, "translation source")
     language = detect_language_from_text(text)
-    if language not in get_config()["transcription-prompts"]:
-        target = get_config()["default_language"]
+    cfg = get_config()
+    target = cfg["default_language"]
+    if language not in cfg["transcription-prompts"]:
         with _trace_stage(stage="translation"):
             _trace("translation.start", detected_language=language, target_language=target)
             output = _map_text(text, lambda chunk: request(
                 f"Translate the supplied text into {target}. Return only the translation.", chunk))
             _trace("translation.completed", output_chars=len(output))
-            return output
+            return output, target
     _trace("translation.skipped", detected_language=language)
-    return text
+    # The fallback formatting prompt can already have translated the source.
+    if language == target and source_language not in cfg["transcription-prompts"]:
+        return text, target
+    return text, None
+
+
+def _title_entry(path):
+    parser = etree.XMLParser(encoding="utf-8", recover=True, resolve_entities=False, no_network=True)
+    entry = etree.fromstring(path.read_bytes(), parser)
+    # Older YouTube entries contain unbound yt: and media: prefixes.
+    if entry is None or any(error.type_name != "NS_ERR_UNDEFINED_NAMESPACE" for error in parser.error_log):
+        raise ValueError("Invalid episode metadata")
+    return entry
+
+
+def _translate_title(filename, title, target, request):
+    """Translate only the headline. A title failure must not discard a usable article."""
+    prefix = re.match(r"^\[[^\]]*\]\s*", title)
+    source = prefix.group() if prefix else ""
+    headline = title[len(source):].strip()
+    if not headline:
+        return title
+    path = Path("yt-video", filename + ".desc")
+    with _trace_stage(stage="title_translation"):
+        try:
+            with description_lock:
+                entry = _title_entry(path)
+                if entry.findtext("title") != title:
+                    _trace("title_translation.skipped", reason="title_changed")
+                    return title
+                saved = entry.find("title_translation")
+                if saved is not None and saved.get("lang", target) == target and (saved.text or "").strip():
+                    _trace("title_translation.cache_hit", target_language=target)
+                    return saved.text
+
+            _trace("title_translation.start", target_language=target)
+            result = request(
+                f"Translate the headline into {target}. Return only the headline on one plain-text line. "
+                "Preserve names, numbers and punctuation. If already in the target language, return it unchanged.",
+                headline)
+            result = _require_text(remove_invalid_xml_characters(result), "translated headline")
+            if len(result.splitlines()) != 1:
+                raise ValueError("Expected a single headline")
+            translated = source + result
+
+            # Refresh metadata after the network request, without locking the updater during I/O.
+            with description_lock:
+                entry = _title_entry(path)
+                if entry.findtext("title") != title:
+                    _trace("title_translation.skipped", reason="title_changed")
+                    return title
+                for previous in entry.findall("title_translation"):
+                    entry.remove(previous)
+                etree.SubElement(entry, "title_translation", lang=target).text = translated
+                _atomic_text(path, etree.tostring(entry, encoding="unicode"), path)
+            _trace("title_translation.completed", output_chars=len(translated))
+            return translated
+        except Exception as error:
+            _trace("title_translation.failed", level="WARNING", error_type=type(error).__name__)
+            return title
 
 
 @dataclass(frozen=True)
@@ -1213,10 +1277,13 @@ def _run_model_transcription(filename, engine_factory, summarize=True):
                 _trace("formatting.completed", output_chars=len(text))
         else:
             _trace("formatting.skipped", reason="readable_cached_text")
-        text = _translate_if_needed(text, request)
+        text, translated_to = _translate_if_needed(text, request, lang)
         if needs_formatting or text != source_text:
             save_subtitles(filename, text)
             _trace("full_text.saved", output_chars=len(text))
+        if translated_to:
+            title = _translate_title(filename, title, translated_to, request)
+            lang = translated_to
         if not summarize or len(text) <= cfg["summarize_min_length"]:
             _trace("summary.skipped", reason="disabled" if not summarize else "short_text",
                    input_chars=len(text), minimum_chars=cfg["summarize_min_length"])

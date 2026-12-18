@@ -186,6 +186,11 @@ def get_previous_image_url(fn):
     return None
 
 def write_description(entry, description_path):
+    with description_lock:
+        _write_description(entry, description_path)
+
+
+def _write_description(entry, description_path):
     try:
         with open(description_path, "rb") as stream:
             source = stream.read()
@@ -197,6 +202,11 @@ def write_description(entry, description_path):
         previous = etree.fromstring(source, parser)
         if previous is None:
             raise ValueError("Existing metadata has no XML root.")
+        # A revised headline must never inherit its predecessor's translation.
+        if previous.findtext("title") == entry.findtext("title") and entry.find("title_translation") is None:
+            translation = previous.find("title_translation")
+            if translation is not None and (translation.text or "").strip():
+                ElementTree.SubElement(entry, "title_translation", dict(translation.attrib)).text = translation.text
         for element in previous:
             if isinstance(element.tag, str) and element.tag.rsplit("}", 1)[-1] == "embedding":
                 entry.append(ElementTree.fromstring(
